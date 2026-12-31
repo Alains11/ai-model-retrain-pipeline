@@ -52,8 +52,7 @@ class ModelRegistry:
         raw = json.loads(self.path.read_text(encoding="utf-8"))
         self._active_version = raw.get("active_version")
         self._models = {
-            version: ModelEntry.from_dict(entry)
-            for version, entry in raw.get("models", {}).items()
+            version: ModelEntry.from_dict(entry) for version, entry in raw.get("models", {}).items()
         }
         self._history = list(raw.get("history", []))
 

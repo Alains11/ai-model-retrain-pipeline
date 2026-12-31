@@ -579,8 +579,10 @@ def _collect_manifests(workdir: Path) -> list[dict[str, Any]]:
             continue
         if not isinstance(data, dict):
             continue
-        run_label = manifest_path.parent.parent.name if manifest_path.parent.name == "data" else (
-            manifest_path.parent.name
+        run_label = (
+            manifest_path.parent.parent.name
+            if manifest_path.parent.name == "data"
+            else (manifest_path.parent.name)
         )
         runs.append(
             {
@@ -782,7 +784,8 @@ def serve_dashboard(
         demo=demo,
     )
     bound_host, bound_port = server.server_address[:2]
-    print(f"Serving retrain dashboard at http://{bound_host}:{bound_port}")
+    host_text = bound_host.decode() if isinstance(bound_host, bytes) else bound_host
+    print(f"Serving retrain dashboard at http://{host_text}:{bound_port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
