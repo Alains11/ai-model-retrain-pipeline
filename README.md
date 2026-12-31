@@ -2,7 +2,7 @@
 
 The **central model lifecycle & governance engine** of a local-first, guardrailed AI operations suite structured around three pillars: **Operate**, **Verify**, and **Improve & Govern**. This repository owns the **Improve & Govern** layer—turning anonymized feedback and trace logs from sibling agents into curated datasets, fine-tuned open-source LLMs, gated promotions, and auditable rollbacks.
 
-Core ingestion, evaluation, registry, CLI, web dashboard, and offline tests run on the Python 3.11 standard library with zero mandatory GPU or cloud dependencies.
+Core ingestion, evaluation, registry, CLI, web dashboard, and offline tests run on the Python 3.12 standard library with zero mandatory GPU or cloud dependencies.
 
 ## Scope & Sibling Integration
 
