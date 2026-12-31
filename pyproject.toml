@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -16,18 +16,18 @@ dependencies = []
 train = [
     "torch>=2.5",
     "transformers>=4.48",
-    "peft>=0.14",
-    "trl>=0.12",
-    "datasets>=3.2",
-    "bitsandbytes>=0.45",
+    "peft>=0.10.0",
+    "trl>=0.8.0",
+    "datasets>=2.18.0",
+    "bitsandbytes>=0.43.0",
 ]
 unsloth = [
-    "unsloth>=2024.12",
+    "unsloth>=2025.1",
 ]
 dev = [
-    "pytest>=8.3",
-    "ruff>=0.8",
-    "mypy>=1.14",
+    "pytest>=8.0.0",
+    "ruff>=0.4.0",
+    "mypy>=1.10.0",
 ]
 
 [project.scripts]
