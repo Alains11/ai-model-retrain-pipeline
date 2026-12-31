@@ -35,6 +35,8 @@ Core ingestion, evaluation, registry, CLI, web dashboard, and offline tests run 
 4. **Model registry & rollback ledger (`retrain_pipeline/registry.py`)**: Tracks versions, dataset SHA-256 hashes, hyperparameters, metrics, active status, and promotion/rollback history in a local JSON ledger.
 5. **Local web dashboard (`retrain_pipeline/dashboard.py`)**: `http.server` UI and JSON API (`/api/state`, `/api/health`) on `:8080` with automatic seeded demo mode when no registry exists yet.
 6. **CLI entry point (`retrain_pipeline/cli.py`)**: Unified `retrain` interface for every stage.
+7. **Trace contract & audit log (`retrain_pipeline/traces.py`)**: Suite-wide JSONL trace events (exactly `trace_id`, `repo`, `pillar`, `event`, `severity`, `payload`, `timestamp`); this repo emits govern-pillar audit traces.
+8. **Trace ingestion (`retrain_pipeline/trace_ingestion.py`)**: Validates sibling-repo traces (e.g. Verify findings), PII-scrubs payloads before storing them, and emits curation-ready `{prompt, completion}` records.
 
 ## Quickstart (Offline / No GPU)
 
@@ -69,6 +71,7 @@ retrain dashboard --port 8080 --registry ./runs/demo/registry.json --workdir ./r
 | `retrain status` | Inspect active version, registered models, and history count (`--registry`) |
 | `retrain run` | Execute the full `curate -> train -> eval -> register` pipeline (`--auto-promote` optional) |
 | `retrain dashboard --port 8080` | Serve the local web dashboard (`--registry`, `--workdir`, `--demo` optional) |
+| `retrain ingest-traces` | Ingest sibling JSONL traces, scrub payload PII, write curation records (`--traces`, `--out-dir`, `--curate`, `--audit-log`) |
 
 Example stage-by-stage invocation:
 
@@ -92,8 +95,34 @@ Endpoints:
 - `GET /` — Static HTML/CSS/JS dashboard (zero external CDN requests)
 - `GET /api/state` — JSON state covering models, history, curation manifests, evaluation reports, and latency series
 - `GET /api/health` — Liveness probe returning `{"status": "ok", "source": "demo" | "live"}`
+- `GET /api/registry/active` — Loopback-only; active model JSON, or `404` with an empty state when no model is promoted (demo data is never reported as active)
+- `GET /api/registry/models` — Loopback-only; `{"active_version", "models"}` list
+- `POST /api/registry/promote` — Loopback-only; body `{"version", "reason"?}` promotes a registered version
+- `POST /api/registry/rollback` — Loopback-only; optional body `{"to_version"?, "reason"?}` rolls back the active model
 
 Pass `--demo` to force seeded preview data even when a local registry exists. To add auth or OpenAPI docs later, wrap `build_dashboard_state()` in an optional FastAPI app.
+
+## Trace Contract, Ingestion & Audit Log
+
+All six suite repos exchange JSONL traces with exactly these fields:
+`trace_id` (uuid4 hex), `repo`, `pillar` (`operate` | `verify` | `govern`),
+`event` (dotted, e.g. `model.promoted`), `severity` (`debug` | `info` |
+`warning` | `error` | `critical`), `payload` (dict), and `timestamp`
+(ISO-8601 UTC, e.g. `2026-12-31T04:00:00Z`). Helpers live in
+`retrain_pipeline/traces.py`: `make_trace`, `validate_trace`, `emit_trace`,
+`read_traces`.
+
+```bash
+# Ingest Verify findings: payloads are PII-scrubbed before storage, traces
+# land in <out-dir>/ingested_traces.jsonl, curation-ready records in
+# <out-dir>/trace_feedback.jsonl (--curate also writes train/eval splits).
+retrain ingest-traces --traces ./verify-traces.jsonl --out-dir ./runs/ingested --curate
+```
+
+Promotion, rollback, and trace ingestion append govern-pillar audit traces
+(`model.promoted`, `model.rolled_back`, `traces.ingested`) to an audit JSONL
+— by default `audit.jsonl` beside the registry file (or in the ingestion
+output directory); override with `--audit-log`.
 
 ## Optional GPU Training & Ollama GGUF Export
 

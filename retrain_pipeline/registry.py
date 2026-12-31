@@ -1,4 +1,9 @@
-"""Local JSON versioned model registry with promotion and rollback ledger."""
+"""Local JSON versioned model registry with promotion and rollback ledger.
+
+Promotion and rollback also append govern-pillar audit traces
+(``model.promoted`` / ``model.rolled_back``) to the audit JSONL beside the
+registry file (override with ``audit_path``).
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,15 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from retrain_pipeline.traces import emit_audit_event
+
+DEFAULT_AUDIT_FILENAME = "audit.jsonl"
+
+
+def default_audit_path(registry_path: str | Path) -> Path:
+    """Return the default audit JSONL path beside a registry file."""
+    return Path(registry_path).parent / DEFAULT_AUDIT_FILENAME
 
 
 def _utc_now_iso() -> str:
@@ -40,8 +54,9 @@ class ModelEntry:
 class ModelRegistry:
     """File-backed JSON ledger tracking model versions and active promotions."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, audit_path: str | Path | None = None) -> None:
         self.path = Path(path)
+        self.audit_path = Path(audit_path) if audit_path is not None else default_audit_path(path)
         self._active_version: str | None = None
         self._models: dict[str, ModelEntry] = {}
         self._history: list[dict[str, Any]] = []
@@ -69,6 +84,12 @@ class ModelRegistry:
     def active_version(self) -> str | None:
         """Return the currently promoted model version, if any."""
         return self._active_version
+
+    def active_entry(self) -> ModelEntry | None:
+        """Return the active model entry, or ``None`` if none is promoted."""
+        if self._active_version is None:
+            return None
+        return self._models.get(self._active_version)
 
     @property
     def history(self) -> list[dict[str, Any]]:
@@ -127,6 +148,16 @@ class ModelRegistry:
             }
         )
         self._save()
+        emit_audit_event(
+            self.audit_path,
+            "model.promoted",
+            {
+                "from_version": previous,
+                "to_version": version,
+                "version": version,
+                "reason": reason,
+            },
+        )
         return entry
 
     def rollback(
@@ -168,4 +199,14 @@ class ModelRegistry:
             }
         )
         self._save()
+        emit_audit_event(
+            self.audit_path,
+            "model.rolled_back",
+            {
+                "from_version": current,
+                "to_version": target_version,
+                "version": target_version,
+                "reason": reason,
+            },
+        )
         return target_entry

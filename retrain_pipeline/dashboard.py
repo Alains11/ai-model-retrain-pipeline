@@ -766,10 +766,26 @@ def build_dashboard_state(
     }
 
 
+def _load_live_registry(
+    registry_path: str | Path | None,
+    demo: bool,
+    audit_path: str | Path | None,
+) -> ModelRegistry | None:
+    """Return the on-disk registry for the registry API, or ``None``.
+
+    The registry API is live-only: demo/seeded state is never reported as a
+    real active model, and a missing registry file is an empty state.
+    """
+    if demo or registry_path is None or not Path(registry_path).is_file():
+        return None
+    return ModelRegistry(registry_path, audit_path=audit_path)
+
+
 def _make_handler(
     registry_path: str | Path | None,
     workdir: str | Path | None,
     demo: bool,
+    audit_path: str | Path | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     class DashboardHandler(BaseHTTPRequestHandler):
         def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
@@ -779,6 +795,58 @@ def _make_handler(
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+            self._send_bytes(
+                status,
+                "application/json; charset=utf-8",
+                json.dumps(payload, indent=2).encode("utf-8"),
+            )
+
+        def _is_loopback_client(self) -> bool:
+            client = self.client_address[0] if self.client_address else None
+            return is_loopback_address(client if isinstance(client, str) else None)
+
+        def _require_loopback(self, what: str) -> bool:
+            """Enforce owner-only access, even on a non-localhost bind."""
+            if self._is_loopback_client():
+                return True
+            self._send_json(
+                HTTPStatus.FORBIDDEN, {"error": f"{what} is available to the owner only"}
+            )
+            return False
+
+        def _read_json_body(self, *, required: bool) -> dict[str, Any] | None:
+            """Read a small JSON object body; sends a 400 and returns None on error.
+
+            With ``required=False`` an empty body reads as ``{}``.
+            """
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length == 0 and not required:
+                return {}
+            if length <= 0 or length > 65536:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Expected a small JSON body"})
+                return None
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                body = None
+            if not isinstance(body, dict):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Expected a JSON object body"})
+                return None
+            return body
+
+        def _registry_or_404(self) -> ModelRegistry | None:
+            registry = _load_live_registry(registry_path, demo, audit_path)
+            if registry is None:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "No model registry found", "active_version": None, "model": None},
+                )
+            return registry
 
         def do_GET(self) -> None:  # noqa: N802
             route = self.path.split("?", 1)[0]
@@ -796,8 +864,7 @@ def _make_handler(
                     workdir=workdir,
                     demo=demo,
                 )
-                payload = json.dumps(state, indent=2).encode("utf-8")
-                self._send_bytes(HTTPStatus.OK, "application/json; charset=utf-8", payload)
+                self._send_json(HTTPStatus.OK, state)
                 return
             if route == "/api/health":
                 state = build_dashboard_state(
@@ -805,45 +872,60 @@ def _make_handler(
                     workdir=workdir,
                     demo=demo,
                 )
-                payload = json.dumps({"status": "ok", "source": state["source"]}).encode("utf-8")
-                self._send_bytes(HTTPStatus.OK, "application/json; charset=utf-8", payload)
+                self._send_json(HTTPStatus.OK, {"status": "ok", "source": state["source"]})
                 return
-            payload = json.dumps({"error": "Not found", "path": route}).encode("utf-8")
-            self._send_bytes(HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", payload)
+            if route in ("/api/registry/active", "/api/registry/models"):
+                if not self._require_loopback("Registry API"):
+                    return
+                registry = _load_live_registry(registry_path, demo, audit_path)
+                if route == "/api/registry/models":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "active_version": registry.active_version if registry else None,
+                            "models": (
+                                [entry.to_dict() for entry in registry.list_models()]
+                                if registry
+                                else []
+                            ),
+                        },
+                    )
+                    return
+                entry = registry.active_entry() if registry else None
+                if entry is None:
+                    self._send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": "No active model", "active_version": None, "model": None},
+                    )
+                    return
+                self._send_json(HTTPStatus.OK, entry.to_dict())
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found", "path": route})
 
         def do_POST(self) -> None:  # noqa: N802
             route = self.path.split("?", 1)[0]
-            if route != "/api/chat":
-                payload = json.dumps({"error": "Not found", "path": route}).encode("utf-8")
-                self._send_bytes(HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", payload)
+            if route == "/api/chat":
+                self._handle_chat()
                 return
+            if route in ("/api/registry/promote", "/api/registry/rollback"):
+                self._handle_registry_write(route)
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found", "path": route})
+
+        def _handle_chat(self) -> None:
             # Owner-only: chat is served solely to loopback clients, even if
             # the dashboard itself was bound to a non-localhost host.
-            client = self.client_address[0] if self.client_address else None
-            if not is_loopback_address(client if isinstance(client, str) else None):
-                payload = json.dumps({"error": "Chat is available to the owner only"}).encode(
-                    "utf-8"
-                )
-                self._send_bytes(HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", payload)
+            if not self._require_loopback("Chat"):
                 return
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                length = -1
-            if length <= 0 or length > 65536:
-                payload = json.dumps({"error": "Expected a small JSON body"}).encode("utf-8")
-                self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", payload)
+            body = self._read_json_body(required=True)
+            if body is None:
                 return
-            try:
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                body = None
-            question = body.get("question") if isinstance(body, dict) else None
+            question = body.get("question")
             if not isinstance(question, str) or not question.strip():
-                payload = json.dumps({"error": "Expected JSON with a 'question' string"}).encode(
-                    "utf-8"
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Expected JSON with a 'question' string"},
                 )
-                self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", payload)
                 return
             state = build_dashboard_state(
                 registry_path=registry_path,
@@ -851,11 +933,54 @@ def _make_handler(
                 demo=demo,
             )
             snapshot = build_snapshot(state)
-            payload = json.dumps(
+            self._send_json(
+                HTTPStatus.OK,
                 {"answer": answer_question(question, snapshot), "snapshot": snapshot},
-                indent=2,
-            ).encode("utf-8")
-            self._send_bytes(HTTPStatus.OK, "application/json; charset=utf-8", payload)
+            )
+
+        def _handle_registry_write(self, route: str) -> None:
+            # Loopback-only, like chat: promotion/rollback change which
+            # model is active and append audit traces.
+            if not self._require_loopback("Registry API"):
+                return
+            body = self._read_json_body(required=route.endswith("/promote"))
+            if body is None:
+                return
+            reason = body.get("reason")
+            if reason is not None and not isinstance(reason, str):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "'reason' must be a string"})
+                return
+            registry = self._registry_or_404()
+            if registry is None:
+                return
+            try:
+                if route.endswith("/promote"):
+                    version = body.get("version")
+                    if not isinstance(version, str) or not version.strip():
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "Expected JSON with a 'version' string"},
+                        )
+                        return
+                    entry = registry.promote(version, reason=reason or "passed_eval_gate")
+                else:
+                    target = body.get("to_version", body.get("target_version"))
+                    if target is not None and not isinstance(target, str):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "'to_version' must be a string"},
+                        )
+                        return
+                    entry = registry.rollback(
+                        target_version=target, reason=reason or "manual_rollback"
+                    )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc).strip("'")})
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, entry.to_dict())
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             del format, args
@@ -870,9 +995,18 @@ def create_dashboard_server(
     registry_path: str | Path | None = None,
     workdir: str | Path | None = None,
     demo: bool = False,
+    audit_path: str | Path | None = None,
 ) -> ThreadingHTTPServer:
-    """Create a configured ``ThreadingHTTPServer`` serving the dashboard."""
-    handler = _make_handler(registry_path=registry_path, workdir=workdir, demo=demo)
+    """Create a configured ``ThreadingHTTPServer`` serving the dashboard.
+
+    Registry API (loopback-only): ``GET /api/registry/active``,
+    ``GET /api/registry/models``, ``POST /api/registry/promote`` and
+    ``POST /api/registry/rollback``. Promotion/rollback audit traces go to
+    ``audit_path`` (default: ``audit.jsonl`` beside the registry file).
+    """
+    handler = _make_handler(
+        registry_path=registry_path, workdir=workdir, demo=demo, audit_path=audit_path
+    )
     return ThreadingHTTPServer((host, port), handler)
 
 
@@ -883,6 +1017,7 @@ def serve_dashboard(
     registry_path: str | Path | None = None,
     workdir: str | Path | None = None,
     demo: bool = False,
+    audit_path: str | Path | None = None,
 ) -> None:
     """Start the local dashboard server until interrupted."""
     server = create_dashboard_server(
@@ -891,6 +1026,7 @@ def serve_dashboard(
         registry_path=registry_path,
         workdir=workdir,
         demo=demo,
+        audit_path=audit_path,
     )
     bound_host, bound_port = server.server_address[:2]
     host_text = bound_host.decode() if isinstance(bound_host, bytes) else bound_host
