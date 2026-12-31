@@ -8,7 +8,69 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from retrain_pipeline.chat import answer_question, build_snapshot, is_loopback_address
 from retrain_pipeline.registry import ModelRegistry
+
+# Owner-only chat panel, injected into the existing page before </body>.
+# The /api/chat endpoint itself enforces the loopback-only check.
+CHAT_PANEL_HTML = """
+  <style>
+    #chat-panel {
+      position: fixed; right: 16px; bottom: 16px; width: min(340px, calc(100vw - 32px));
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; z-index: 50; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    #chat-panel h2 { margin: 0 0 8px; font-size: 0.9rem; }
+    #chat-messages {
+      display: grid; gap: 6px; max-height: 220px; overflow-y: auto;
+      font-size: 0.82rem; margin-bottom: 8px; white-space: pre-wrap;
+    }
+    #chat-messages .chat-user { color: var(--accent); }
+    #chat-form { display: flex; gap: 6px; }
+    #chat-input {
+      flex: 1; min-width: 0; background: var(--panel-alt); color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px;
+    }
+  </style>
+  <section id="chat-panel" aria-label="Ask this board">
+    <h2>Ask this board</h2>
+    <div id="chat-messages"></div>
+    <form id="chat-form">
+      <input id="chat-input" type="text" placeholder="e.g. Which model is best?"
+             aria-label="Question" autocomplete="off" />
+      <button type="submit">Ask</button>
+    </form>
+  </section>
+  <script>
+    const chatMessages = document.getElementById("chat-messages");
+    function addChatLine(text, cls) {
+      const line = document.createElement("div");
+      if (cls) line.className = cls;
+      line.textContent = text;
+      chatMessages.appendChild(line);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+    document.getElementById("chat-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const input = document.getElementById("chat-input");
+      const question = input.value.trim();
+      if (!question) return;
+      input.value = "";
+      addChatLine("You: " + question, "chat-user");
+      try {
+        const resp = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question }),
+        });
+        const data = await resp.json();
+        addChatLine(resp.ok ? data.answer : ("Error: " + (data.error || resp.status)));
+      } catch (err) {
+        addChatLine("Error: could not reach /api/chat");
+      }
+    });
+  </script>
+"""
 
 DASHBOARD_HTML = """<!doctype html>
 <html lang="en">
@@ -721,10 +783,11 @@ def _make_handler(
         def do_GET(self) -> None:  # noqa: N802
             route = self.path.split("?", 1)[0]
             if route in ("/", "/index.html"):
+                page = DASHBOARD_HTML.replace("</body>", CHAT_PANEL_HTML + "</body>", 1)
                 self._send_bytes(
                     HTTPStatus.OK,
                     "text/html; charset=utf-8",
-                    DASHBOARD_HTML.encode("utf-8"),
+                    page.encode("utf-8"),
                 )
                 return
             if route == "/api/state":
@@ -747,6 +810,52 @@ def _make_handler(
                 return
             payload = json.dumps({"error": "Not found", "path": route}).encode("utf-8")
             self._send_bytes(HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", payload)
+
+        def do_POST(self) -> None:  # noqa: N802
+            route = self.path.split("?", 1)[0]
+            if route != "/api/chat":
+                payload = json.dumps({"error": "Not found", "path": route}).encode("utf-8")
+                self._send_bytes(HTTPStatus.NOT_FOUND, "application/json; charset=utf-8", payload)
+                return
+            # Owner-only: chat is served solely to loopback clients, even if
+            # the dashboard itself was bound to a non-localhost host.
+            client = self.client_address[0] if self.client_address else None
+            if not is_loopback_address(client if isinstance(client, str) else None):
+                payload = json.dumps({"error": "Chat is available to the owner only"}).encode(
+                    "utf-8"
+                )
+                self._send_bytes(HTTPStatus.FORBIDDEN, "application/json; charset=utf-8", payload)
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length <= 0 or length > 65536:
+                payload = json.dumps({"error": "Expected a small JSON body"}).encode("utf-8")
+                self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", payload)
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                body = None
+            question = body.get("question") if isinstance(body, dict) else None
+            if not isinstance(question, str) or not question.strip():
+                payload = json.dumps({"error": "Expected JSON with a 'question' string"}).encode(
+                    "utf-8"
+                )
+                self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", payload)
+                return
+            state = build_dashboard_state(
+                registry_path=registry_path,
+                workdir=workdir,
+                demo=demo,
+            )
+            snapshot = build_snapshot(state)
+            payload = json.dumps(
+                {"answer": answer_question(question, snapshot), "snapshot": snapshot},
+                indent=2,
+            ).encode("utf-8")
+            self._send_bytes(HTTPStatus.OK, "application/json; charset=utf-8", payload)
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             del format, args
