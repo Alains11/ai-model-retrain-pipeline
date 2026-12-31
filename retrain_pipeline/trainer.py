@@ -120,7 +120,7 @@ def render_ollama_export(
 
     modelfile = (
         f"FROM ./{gguf_quant.name}\n"
-        'PARAMETER temperature 0.2\n'
+        "PARAMETER temperature 0.2\n"
         'PARAMETER stop "<|im_end|>"\n'
         'SYSTEM "You are a concise, policy-compliant assistant fine-tuned locally."\n'
     )

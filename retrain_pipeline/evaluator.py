@@ -102,9 +102,7 @@ def score_predictions(
     if not eval_cases:
         raise ValueError("eval_cases must contain at least one record.")
 
-    pred_by_id: dict[str, dict[str, Any]] = {
-        str(item.get("id", "")): item for item in predictions
-    }
+    pred_by_id: dict[str, dict[str, Any]] = {str(item.get("id", "")): item for item in predictions}
 
     exact_matches = 0
     schema_passes = 0
@@ -170,9 +168,7 @@ def evaluate_predictions(
     score_delta: float | None = None
     if baseline_predictions_path is not None:
         baseline_preds = _load_jsonl(Path(baseline_predictions_path))
-        baseline_metrics = score_predictions(
-            eval_cases, baseline_preds, banned_terms=banned_terms
-        )
+        baseline_metrics = score_predictions(eval_cases, baseline_preds, banned_terms=banned_terms)
         score_delta = round(
             candidate_metrics.exact_match_rate - baseline_metrics.exact_match_rate, 4
         )
