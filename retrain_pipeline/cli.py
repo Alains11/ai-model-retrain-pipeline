@@ -13,6 +13,7 @@ from retrain_pipeline.dashboard import serve_dashboard
 from retrain_pipeline.data import curate_dataset
 from retrain_pipeline.evaluator import EvalThresholds, evaluate_predictions
 from retrain_pipeline.registry import ModelEntry, ModelRegistry
+from retrain_pipeline.trace_ingestion import ingest_traces
 from retrain_pipeline.trainer import TrainingConfig, create_trainer
 
 
@@ -77,7 +78,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
 
 def _cmd_promote(args: argparse.Namespace) -> int:
-    registry = ModelRegistry(args.registry)
+    registry = ModelRegistry(args.registry, audit_path=args.audit_log)
     eval_metrics: dict[str, Any] | None = None
     if args.eval_report:
         report_data = json.loads(Path(args.eval_report).read_text(encoding="utf-8"))
@@ -92,7 +93,7 @@ def _cmd_promote(args: argparse.Namespace) -> int:
 
 
 def _cmd_rollback(args: argparse.Namespace) -> int:
-    registry = ModelRegistry(args.registry)
+    registry = ModelRegistry(args.registry, audit_path=args.audit_log)
     entry = registry.rollback(target_version=args.to_version, reason=args.reason)
     _print_json(entry.to_dict())
     return 0
@@ -117,7 +118,21 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
         registry_path=args.registry,
         workdir=args.workdir,
         demo=args.demo,
+        audit_path=args.audit_log,
     )
+    return 0
+
+
+def _cmd_ingest_traces(args: argparse.Namespace) -> int:
+    result = ingest_traces(
+        trace_path=args.traces,
+        out_dir=args.out_dir,
+        audit_path=args.audit_log,
+        curate=args.curate,
+        eval_ratio=args.eval_ratio,
+        seed=args.seed,
+    )
+    _print_json(result.to_dict())
     return 0
 
 
@@ -154,7 +169,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     eval_path = workdir / "eval_report.json"
     eval_path.write_text(json.dumps(eval_report.to_dict(), indent=2) + "\n", encoding="utf-8")
 
-    registry = ModelRegistry(args.registry)
+    registry = ModelRegistry(args.registry, audit_path=args.audit_log)
     entry = ModelEntry(
         version=args.version,
         base_model=cfg.base_model,
@@ -229,12 +244,14 @@ def build_parser() -> argparse.ArgumentParser:
     promote_p.add_argument("--eval-report")
     promote_p.add_argument("--reason", default="passed_eval_gate")
     promote_p.add_argument("--force", action="store_true")
+    promote_p.add_argument("--audit-log", help="Audit JSONL path (default: beside registry).")
     promote_p.set_defaults(func=_cmd_promote)
 
     rollback_p = sub.add_parser("rollback", help="Roll back the active model version.")
     rollback_p.add_argument("--registry", required=True)
     rollback_p.add_argument("--to-version")
     rollback_p.add_argument("--reason", default="manual_rollback")
+    rollback_p.add_argument("--audit-log", help="Audit JSONL path (default: beside registry).")
     rollback_p.set_defaults(func=_cmd_rollback)
 
     status_p = sub.add_parser("status", help="Inspect model registry status.")
@@ -247,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     dash_p.add_argument("--registry", help="Path to local registry.json.")
     dash_p.add_argument("--workdir", help="Directory to scan for manifest/eval JSON files.")
     dash_p.add_argument("--demo", action="store_true", help="Serve seeded demo data.")
+    dash_p.add_argument("--audit-log", help="Audit JSONL path (default: beside registry).")
     dash_p.set_defaults(func=_cmd_dashboard)
 
     run_p = sub.add_parser("run", help="Run the full curate -> train -> eval -> register flow.")
@@ -265,7 +283,24 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--max-latency-ms", type=float, default=500.0)
     run_p.add_argument("--dry-run", action="store_true")
     run_p.add_argument("--auto-promote", action="store_true")
+    run_p.add_argument("--audit-log", help="Audit JSONL path (default: beside registry).")
     run_p.set_defaults(func=_cmd_run)
+
+    ingest_p = sub.add_parser(
+        "ingest-traces",
+        help="Ingest sibling JSONL traces, scrub payload PII, emit curation records.",
+    )
+    ingest_p.add_argument("--traces", required=True, help="Path to JSONL trace file.")
+    ingest_p.add_argument("--out-dir", required=True, help="Output directory for ingested data.")
+    ingest_p.add_argument("--audit-log", help="Audit JSONL path (default: <out-dir>/audit.jsonl).")
+    ingest_p.add_argument(
+        "--curate",
+        action="store_true",
+        help="Also curate accumulated trace feedback into train/eval splits.",
+    )
+    ingest_p.add_argument("--eval-ratio", type=float, default=0.2)
+    ingest_p.add_argument("--seed", type=int, default=42)
+    ingest_p.set_defaults(func=_cmd_ingest_traces)
 
     return parser
 
