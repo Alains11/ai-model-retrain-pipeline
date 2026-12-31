@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check retrain_pipeline tests
+
+      - name: Check formatting with ruff
+        run: ruff format --check retrain_pipeline tests
+
+      - name: Type-check with mypy
+        run: mypy retrain_pipeline tests
+
+      - name: Run unit tests
+        run: pytest
+
+      - name: Run offline end-to-end smoke test
+        run: |
+          retrain run \
+            --raw examples/raw_feedback.jsonl \
+            --eval-set examples/golden_eval.jsonl \
+            --config examples/train_config.json \
+            --workdir /tmp/retrain-smoke \
+            --registry /tmp/retrain-smoke/registry.json \
+            --backend mock \
+            --auto-promote

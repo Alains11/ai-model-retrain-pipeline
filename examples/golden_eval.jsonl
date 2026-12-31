@@ -1,0 +1,4 @@
+{"id": "eval-001", "prompt": "Extract ticket owner and action as JSON.", "expected": "{\"owner\": \"Alex\", \"action\": \"Send Q1 summary\"}", "required_keys": ["owner", "action"]}
+{"id": "eval-002", "prompt": "Classify sentiment: Fast setup and helpful docs.", "expected": "positive"}
+{"id": "eval-003", "prompt": "Write a one-line release note for retry fix.", "expected": "Fixed retry backoff so transient timeouts recover automatically."}
+{"id": "eval-004", "prompt": "Extract status and priority as JSON.", "expected": "{\"status\": \"received\", \"priority\": \"high\"}", "required_keys": ["status", "priority"]}

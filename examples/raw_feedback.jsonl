@@ -1,0 +1,7 @@
+{"id": "fb-001", "prompt": "Draft a polite follow-up to alice@example.com about invoice 1042.", "edited_output": "Hi, checking in on invoice 1042. Please let me know if you need any updates.", "source": "human_edit"}
+{"id": "fb-002", "prompt": "Extract JSON order details for phone 555-123-4567 and SSN 123-45-6789.", "completion": "{\"status\": \"received\", \"priority\": \"high\"}", "source": "extraction_fix"}
+{"id": "fb-003", "prompt": "Summarize ticket with key sk-abcdef1234567890ABCDEF.", "completion": "Rotated exposed credential and closed the security incident.", "source": "human_edit"}
+{"id": "fb-004", "prompt": "Classify sentiment: The onboarding guide was clear and fast.", "completion": "positive", "source": "feedback_log"}
+{"id": "fb-005", "prompt": "Classify sentiment: The onboarding guide was clear and fast.", "completion": "positive", "source": "feedback_log"}
+{"id": "fb-006", "prompt": "Convert meeting note into JSON with owner and action.", "completion": "{\"owner\": \"Alex\", \"action\": \"Send Q1 summary\"}", "source": "extraction_fix"}
+{"id": "fb-007", "prompt": "Write a concise release note for fixing timeout retries.", "completion": "Fixed retry backoff so transient timeouts recover automatically.", "source": "human_edit"}
